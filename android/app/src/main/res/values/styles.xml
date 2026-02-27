@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Reels Blocker</string>
+    <string name="accessibility_service_description">
+        Reels Blocker uses Accessibility Service to detect when Instagram Reels is opened
+        and automatically navigates away, helping you avoid mindless scrolling.
+    </string>
+</resources>
