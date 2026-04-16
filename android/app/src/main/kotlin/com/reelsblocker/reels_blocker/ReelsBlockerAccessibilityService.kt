@@ -1,4 +1,4 @@
-package com.reelsblocker.app
+package com.reelsblocker.reels_blocker
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
@@ -17,21 +17,22 @@ class ReelsBlockerAccessibilityService : AccessibilityService() {
 
     private val INSTAGRAM_PACKAGE = "com.instagram.android"
 
-    // Add more keywords here if Instagram updates break detection
     private val REELS_INDICATORS = listOf("reels", "reel", "clips")
-
     private var overlayView: View? = null
     private var windowManager: WindowManager? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var lastBlockTime = 0L
     private val BLOCK_COOLDOWN_MS = 2000L
+    private var lastReelsClickTime = 0L
+    private val REELS_CLICK_WINDOW_MS = 1500L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         serviceInfo = AccessibilityServiceInfo().apply {
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-                    AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                    AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
+                    AccessibilityEvent.TYPE_VIEW_CLICKED
             packageNames = arrayOf(INSTAGRAM_PACKAGE)
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             notificationTimeout = 100
@@ -51,44 +52,82 @@ class ReelsBlockerAccessibilityService : AccessibilityService() {
         if (now - lastBlockTime < BLOCK_COOLDOWN_MS) return
 
         when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> handleViewClicked(event)
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> checkForReels(event)
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> checkForReels()
         }
     }
 
-    private fun checkForReels(event: AccessibilityEvent) {
-        // Quick check: class name
-        val className = event.className?.toString()?.lowercase() ?: ""
-        if (className.contains("reel") || className.contains("clips")) {
-            triggerBlock(); return
+    private fun handleViewClicked(event: AccessibilityEvent) {
+        val source = event.source
+        val eventText = event.text.joinToString(" ").lowercase()
+        val label = if (source == null) {
+            eventText
+        } else {
+            val nodeLabel = getNodeLabel(source)
+            source.recycle()
+            "$nodeLabel $eventText"
         }
-        // Deep check: walk view hierarchy
+
+        if (!isReelsTabLabel(label)) return
+
+        lastReelsClickTime = System.currentTimeMillis()
+        handler.postDelayed({ checkForReels() }, 350)
+    }
+
+    private fun checkForReels() {
+        val now = System.currentTimeMillis()
+        if (now - lastReelsClickTime > REELS_CLICK_WINDOW_MS) return
+
         val rootNode = rootInActiveWindow ?: return
-        if (nodeContainsReels(rootNode)) triggerBlock()
-        rootNode.recycle()
+        try {
+            if (isReelsTabSelected(rootNode)) triggerBlock()
+        } finally {
+            rootNode.recycle()
+        }
     }
 
-    private fun nodeContainsReels(node: AccessibilityNodeInfo?, depth: Int = 0): Boolean {
+    private fun isReelsTabSelected(node: AccessibilityNodeInfo?, depth: Int = 0): Boolean {
         if (node == null || depth > 8) return false
 
-        val contentDesc = node.contentDescription?.toString()?.lowercase() ?: ""
-        val text = node.text?.toString()?.lowercase() ?: ""
-        val viewId = node.viewIdResourceName?.lowercase() ?: ""
+        val nodeLabel = getNodeLabel(node)
 
-        for (indicator in REELS_INDICATORS) {
-            if (viewId.contains(indicator)) return true
-            if (contentDesc.trim() == indicator) return true
-            if (text.trim() == indicator) return true
+        if (isReelsTabLabel(nodeLabel) && isNodeActive(node)) {
+            return true
         }
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            if (nodeContainsReels(child, depth + 1)) {
+            if (isReelsTabSelected(child, depth + 1)) {
                 child.recycle(); return true
             }
             child.recycle()
         }
         return false
+    }
+
+    private fun getNodeLabel(node: AccessibilityNodeInfo): String {
+        val contentDesc = node.contentDescription?.toString()?.lowercase() ?: ""
+        val text = node.text?.toString()?.lowercase() ?: ""
+        val viewId = node.viewIdResourceName?.lowercase() ?: ""
+        return "$contentDesc $text $viewId"
+    }
+
+    private fun isReelsTabLabel(label: String): Boolean {
+        val words = label
+            .split(Regex("[^a-z]+"))
+            .filter { it.isNotBlank() }
+
+        return REELS_INDICATORS.any { indicator -> words.contains(indicator) }
+    }
+
+    private fun isNodeActive(node: AccessibilityNodeInfo): Boolean {
+        if (node.isSelected || node.isChecked) return true
+
+        val parent = node.parent ?: return false
+        val isParentActive = parent.isSelected || parent.isChecked
+        parent.recycle()
+        return isParentActive
     }
 
     private fun triggerBlock() {

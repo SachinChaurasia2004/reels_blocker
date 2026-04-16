@@ -1,4 +1,4 @@
-package com.reelsblocker.app
+package com.reelsblocker.reels_blocker
 
 import android.content.Intent
 import android.net.Uri
